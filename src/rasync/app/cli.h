@@ -60,7 +60,7 @@ struct Options {
     std::vector<std::string> peers;                  ///< explicit "host:port" peers to dial
     std::string              key;                    ///< shared secret: gates the handshake, keys discovery
     std::vector<std::string> allow;                  ///< peer ids (64 hex) allowed to sync; empty = any
-    bool                     discover = false;       ///< enable DHT + mDNS discovery
+    bool                     discover = false;       ///< enable DHT + mDNS discovery (--key implies it, --no-discover vetoes that)
     bool                     lan_only = false;       ///< restrict discovery to mDNS (LAN)
 
     int                      interval = 3;           ///< rescan cadence, seconds

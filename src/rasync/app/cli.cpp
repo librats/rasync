@@ -65,7 +65,9 @@ std::string help_text(const std::string& prog) {
     o << "                            (also keys auto-discovery over DHT + mDNS)\n";
     o << "  " << green("    --allow") << " <peer-id>    only sync with this peer id (64 hex, repeatable)\n";
     o << "  " << green("    --discover") << "           enable DHT + mDNS discovery without a key\n";
-    o << "  " << green("    --lan") << "                discover on the local network only (mDNS)\n\n";
+    o << "  " << green("    --lan") << "                discover on the local network only (mDNS)\n";
+    o << "  " << green("    --no-discover") << "        no DHT, no mDNS, even with --key: only listen and\n";
+    o << "                            dial --peer addresses\n\n";
     o << bold("FOLDER") << dim("  (applies to the directory it follows)\n");
     o << "  " << green("    --name") << " <label>      the name both peers know this folder by\n";
     o << "                            (default: the directory's own leaf name; both\n";
@@ -134,6 +136,11 @@ ParseResult parse_args(int argc, char** argv) {
         return o.folders.empty() ? defaults : o.folders.back();
     };
 
+    // Settled after the loop, so that --no-discover beats the discovery --key
+    // implies whichever of them comes first.
+    bool        no_discover = false;
+    std::string discover_flag;  // the flag that asked for discovery by name, if any
+
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
 
@@ -165,8 +172,9 @@ ParseResult parse_args(int argc, char** argv) {
             if (!is_peer_id(id)) return fail("--allow expects a 64-character hex peer id, got: " + id);
             o.allow.push_back(id);
         }
-        else if (arg == "--discover")              o.discover = true;
-        else if (arg == "--lan")                 { o.lan_only = true; o.discover = true; }
+        else if (arg == "--discover")            { o.discover = true; discover_flag = arg; }
+        else if (arg == "--lan")                 { o.lan_only = true; o.discover = true; discover_flag = arg; }
+        else if (arg == "--no-discover")           no_discover = true;
         // — folder-scoped from here down —
         else if (arg == "--name") {
             std::string name = next(arg);
@@ -219,6 +227,12 @@ ParseResult parse_args(int argc, char** argv) {
     }
 
     if (o.folders.empty()) return fail("missing <directory> to sync");
+
+    if (no_discover) {
+        if (!discover_flag.empty())
+            return fail("--no-discover and " + discover_flag + " are mutually exclusive");
+        o.discover = false;
+    }
 
     for (const auto& f : o.folders) {
         const std::string label = f.name.empty() ? f.directory : f.name;

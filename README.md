@@ -207,8 +207,8 @@ rasync [options] <directory> [[options] <directory>]...
 ```
 
 One run syncs one directory or many. Options split in two: **node-level** ones
-(`--port`, `--key`, `--peer`, `--allow`, `--discover`, `--interval`, `--once`,
-`--data-dir`, output flags) apply to the whole run, because one connection carries
+(`--port`, `--key`, `--peer`, `--allow`, `--discover`, `--no-discover`,
+`--interval`, `--once`, `--data-dir`, output flags) apply to the whole run, because one connection carries
 every folder. The rest describe a single folder and are **positional** — they apply
 to the directory they follow, and any given before the first directory become the
 default for every folder:
@@ -276,6 +276,18 @@ rasync --key my-project ./data
 
 Add `--lan` to restrict discovery to the local network (mDNS only).
 
+**A key without discovery** — `--no-discover` keeps `--key` guarding the
+handshake but starts neither the DHT nor mDNS, so rasync only listens on its port
+and dials the `--peer` addresses it was given. Pass it on both sides: it is a
+local setting, and the other machine's `--key` would still turn discovery on there.
+
+```bash
+# host A
+rasync -p 9000 --key "$SECRET" --no-discover ./data
+# host B
+rasync --peer a.example.com:9000 --key "$SECRET" --no-discover ./data
+```
+
 ### Access control
 
 Encryption alone does not decide *who* may sync. Two levers do:
@@ -297,6 +309,8 @@ synced tree. It is also exposed to offline guessing: rasync announces a hash of
 it as the DHT rendezvous point, which is public by design, so a short or
 dictionary key can be brute-forced by anyone crawling the DHT. Use a long random
 one, and pass it via a file or environment variable rather than a shell history.
+With `--no-discover` or `--lan` on every machine that holds the key, nothing is
+announced to the DHT at all.
 
 **`--allow <peer-id>` — pin the exact peers.** Repeatable; when present, only
 those peer ids may sync. A peer id is self-certifying (it *is* the SHA-256 of the
@@ -343,6 +357,7 @@ Node-level — one connection carries every folder, so these are not per-folder:
 | `--allow <peer-id>` | Only sync with this peer id (64 hex, as printed at startup). Repeatable. |
 | `--discover` | Enable DHT + mDNS discovery without a key. |
 | `--lan` | Discover on the local network only (mDNS). |
+| `--no-discover` | Neither DHT nor mDNS, even with `--key`: only listen on the port and dial `--peer` addresses. Cannot be combined with `--discover` or `--lan`. |
 
 Per folder — applies to the directory it follows (or, before the first directory,
 to all of them):

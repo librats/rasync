@@ -120,6 +120,24 @@ TEST(Cli, ConnectionOptionsStayNodeWideWhereverTheyAppear) {
     EXPECT_EQ(o.folders.size(), 2u);
 }
 
+TEST(Cli, NoDiscoverKeepsTheKeyButTurnsOffTheDiscoveryItImplies) {
+    // Both orders: the veto must not depend on which flag came last.
+    for (const auto& args : {std::vector<std::string>{"--key", "s3cr3t", "--no-discover", "./a"},
+                             std::vector<std::string>{"--no-discover", "./a", "--key", "s3cr3t"}}) {
+        const Options o = ok(parse(args));
+        EXPECT_FALSE(o.discover);
+        EXPECT_EQ(o.key, "s3cr3t") << "the key still has to gate the handshake";
+    }
+}
+
+TEST(Cli, NoDiscoverContradictsAskingForDiscovery) {
+    for (const std::string flag : {"--discover", "--lan"}) {
+        auto r = parse({"--no-discover", flag, "./a"});
+        EXPECT_EQ(r.action, ParseResult::Error);
+        EXPECT_NE(r.error.find(flag), std::string::npos) << r.error;
+    }
+}
+
 // ── folder names ─────────────────────────────────────────────────────────────
 
 TEST(Cli, NameAppliesToTheDirectoryItFollows) {

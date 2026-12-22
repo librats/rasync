@@ -522,7 +522,7 @@ int run_daemon(const Options& opt) {
     DialRetry dial_retry;
 
     if (!opt.discover && opt.peers.empty())
-        line(term::yellow("note: ") + "no --peer and no --discover — waiting for inbound peers on port " +
+        line(term::yellow("note: ") + "no --peer and no discovery — waiting for inbound peers on port " +
              std::to_string(node.listen_port()));
 
     // ── watch loop ───────────────────────────────────────────────────────────
