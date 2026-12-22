@@ -1,9 +1,11 @@
 #include "core/scanner.h"
 
 #include "core/file_stat.h"
-#include "librats/util/fs.h"
+#include "core/path_encoding.h"
 
-#include <algorithm>
+#include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
+
 #include <cctype>
 #include <filesystem>
 #include <memory>
@@ -13,9 +15,10 @@ namespace rasync {
 namespace {
 
 namespace fs = std::filesystem;
+using degitx::sys::FileType;
 
-/// What one directory entry is, beyond what `list_directory` reports. The first
-/// look is always a *no-follow* one: an entry has to be recognised as a link
+/// What one directory entry is, beyond the name and type `list_directory` reports.
+/// The first look is always a *no-follow* one: an entry has to be recognised as a link
 /// before anything decides whether to walk through it, and the executable bit
 /// has to be read off the entry's own mode anyway. When links are being followed
 /// the target is looked at too, because that is what the entry then stands for —
@@ -28,9 +31,9 @@ namespace fs = std::filesystem;
 struct EntryProbe {
     bool     symlink   = false;
     bool     broken    = false;  ///< a followed link whose target isn't there
-    bool     directory = false;  ///< what the target is (followed links only)
-    uint64_t size      = 0;      ///< target's size  (followed links only)
-    int64_t  mtime     = 0;      ///< target's mtime (followed links only)
+    bool     directory = false;  ///< of the target, for a followed link; so are the rest
+    uint64_t size      = 0;
+    int64_t  mtime     = 0;
     uint32_t mode      = 0;      ///< portable permission bits (see FileMeta::kExecutable)
 };
 
@@ -41,6 +44,8 @@ EntryProbe probe_entry(const std::string& abs_path, bool follow) {
     p.symlink = self.link;
     if (!p.symlink) {
         p.directory = self.directory;
+        p.size      = self.size;
+        p.mtime     = self.mtime;
         p.mode      = self.mode;  // the entry's own permission; always 0 on Windows
         return p;
     }
@@ -129,30 +134,35 @@ Manifest Scanner::scan(const std::string& root,
         pending.pop_back();
         const std::string& rel_dir = item.rel;
 
-        std::string abs_dir = rel_dir.empty() ? root : librats::combine_paths(root, rel_dir);
-        std::vector<librats::DirectoryEntry> entries;
-        if (!librats::list_directory(abs_dir.c_str(), entries)) continue;
+        std::string abs_dir = rel_dir.empty() ? root : degitx::sys::join_path(root, rel_dir);
+        // Ordered by name, which keeps behaviour reproducible across platforms.
+        const auto entries = degitx::sys::list_directory(to_utf8_path(abs_dir));
+        if (!entries) continue;
 
-        // Deterministic order keeps behaviour reproducible across platforms.
-        std::sort(entries.begin(), entries.end(),
-                  [](const auto& a, const auto& b) { return a.name < b.name; });
-
-        for (const auto& e : entries) {
-            if (e.name == "." || e.name == "..") continue;
-            const std::string rel = join_rel(rel_dir, e.name);
-            const std::string abs = librats::combine_paths(root, rel);
+        for (const auto& e : *entries) {
+            // Neither a file nor a directory: a pipe, a socket, a device. There is
+            // no content to sync, and opening a pipe to hash it would block forever.
+            if (e.type == FileType::other) continue;
+            const std::string name = from_utf8_path(e.name);
+            const std::string rel  = join_rel(rel_dir, name);
+            const std::string abs  = degitx::sys::join_path(root, rel);
+            // A link counts as what it leads to, so that a "dir/" ignore rule
+            // covers a link to a directory as well.
+            const bool is_directory =
+                e.type == FileType::directory ||
+                (e.type == FileType::symlink && stat_follow(abs).directory);
 
             // A symlink is skipped wherever it appears unless we were asked to
             // follow — the probe comes after the ignore check so an excluded
             // subtree costs no extra syscalls either way.
-            if (e.is_directory) {
+            if (is_directory) {
                 if (ignore_.matches(rel, /*is_dir=*/true)) continue;
                 const EntryProbe info = probe_entry(abs, follow_);
                 if (!info.symlink) {
                     // No link was crossed to get here, so this directory's identity
                     // is its parent's resolved key plus a name — no lookup needed.
                     pending.push_back({rel, follow_ ? extend(item.chain,
-                                                             canon_key((fs::path(item.chain->key) / e.name).string()))
+                                                             canon_key((fs::path(item.chain->key) / name).string()))
                                                     : nullptr});
                     continue;
                 }
@@ -193,11 +203,8 @@ Manifest Scanner::scan(const std::string& root,
             ++local.files_seen;
 
             FileMeta meta;
-            // For a followed link the entry describes the link, not the file it
-            // stands for: on Windows that is a zero-length reparse point, which
-            // would advertise an empty file to the peer.
-            meta.size  = info.symlink ? info.size : e.size;
-            meta.mtime = info.symlink ? info.mtime : static_cast<int64_t>(e.modified_time);
+            meta.size  = info.size;
+            meta.mtime = info.mtime;
             meta.mode  = info.mode;
 
             // Reuse the cached hash when the cheap signal (size+mtime) is unchanged.

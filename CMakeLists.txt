@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.25)   # the floor librats sets
 
 # ── version, derived from git ────────────────────────────────────────────────
 # MAJOR.MINOR.PATCH come from the newest reachable tag (`v1.2.3` or `1.2.3`);
@@ -59,7 +59,7 @@ configure_file(
     @ONLY)
 
 # ── standards / defaults ─────────────────────────────────────────────────────
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)   # librats' public headers need it
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -83,6 +83,7 @@ add_subdirectory(src/librats)
 add_library(rasync_core STATIC
     src/rasync/core/hash.cpp
     src/rasync/core/file_stat.cpp
+    src/rasync/core/path_encoding.cpp
     src/rasync/core/manifest.cpp
     src/rasync/core/ignore.cpp
     src/rasync/core/scanner.cpp

@@ -3,7 +3,8 @@
 #include "net/sync_session.h"
 
 #include "core/state_dir.h"
-#include "librats/util/fs.h"
+
+#include <degitx/sys/paths.hpp>
 
 #include <chrono>
 #include <filesystem>
@@ -62,7 +63,7 @@ SyncService::SyncService(librats::Node& node, SyncConfig config, SyncEvents even
 SyncService::~SyncService() { shutdown(); }
 
 void SyncService::load_baseline() {
-    std::string path = librats::combine_paths(config_.data_dir, "baseline.man");
+    std::string path = degitx::sys::join_path(config_.data_dir, "baseline.man");
     if (auto m = Manifest::load(path)) {
         std::lock_guard<std::mutex> lk(manifest_mutex_);
         base_ = std::move(*m);
@@ -80,10 +81,8 @@ void SyncService::clean_temp_dir() {
 
 std::string SyncService::ensure_temp_dir() const {
     std::string dir = temp_dir();
-    if (!librats::directory_exists(dir.c_str())) {
-        librats::create_directories(dir.c_str());
-        hide_from_listings(dir);
-    }
+    std::error_code ec;
+    if (std::filesystem::create_directories(dir, ec)) hide_from_listings(dir);
     return dir;
 }
 
@@ -111,8 +110,9 @@ void SyncService::set_base_manifest(const Manifest& m) {
     std::lock_guard<std::mutex> lk(manifest_mutex_);
     base_ = m;
     manifest_version_.fetch_add(1);
-    librats::create_directories(config_.data_dir.c_str());
-    m.save(librats::combine_paths(config_.data_dir, "baseline.man"));
+    std::error_code ec;
+    std::filesystem::create_directories(config_.data_dir, ec);
+    m.save(degitx::sys::join_path(config_.data_dir, "baseline.man"));
 }
 
 void SyncService::note_local_set(const std::string& path, const FileMeta& meta) {
@@ -163,11 +163,11 @@ void SyncService::notify_sessions() {
 }
 
 std::string SyncService::abs_path(const std::string& rel) const {
-    return librats::combine_paths(config_.root, rel);
+    return degitx::sys::join_path(config_.root, rel);
 }
 
 std::string SyncService::temp_dir() const {
-    return librats::combine_paths(config_.root, kTempDirName);
+    return degitx::sys::join_path(config_.root, kTempDirName);
 }
 
 bool SyncService::send(const librats::PeerId& to, const Bytes& msg) {

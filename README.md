@@ -3,7 +3,7 @@
 <p align="center"><a href="https://github.com/librats/rasync"><img src="https://raw.githubusercontent.com/librats/rasync/master/docs/logo.png"></a></p>
 
 [![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-blue.svg)](https://isocpp.org/)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/)
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)]()
 [![Release](https://img.shields.io/github/release/librats/rasync.svg)](https://github.com/librats/rasync/releases)
 
@@ -160,8 +160,13 @@ contract; `app` is the user-facing shell.
 
 ## Building
 
-Requirements: a C++17 compiler, CMake ≥ 3.15, and (on first configure) network
-access to fetch GoogleTest. librats is included as a git submodule.
+Requirements: a C++20 compiler, CMake ≥ 3.25, and (on first configure) network
+access to fetch GoogleTest. The compiler floors are librats': GCC 14, Clang 19,
+Xcode 16, or Visual Studio 2022 17.14. Ubuntu 24.04's default `g++` is GCC 13 —
+install `g++-14` and configure with `CC=gcc-14 CXX=g++-14`.
+
+librats is included as a git submodule and carries one of its own (libdegitx), so
+the submodules have to be fetched recursively.
 
 ```bash
 git clone --recurse-submodules <this-repo> rasync   # or: git submodule update --init --recursive

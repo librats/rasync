@@ -3,6 +3,7 @@
 #include "app/dial_retry.h"
 
 #include "app/terminal.h"
+#include "core/path_encoding.h"
 #include "core/scanner.h"
 #include "core/state_dir.h"
 #include "net/auth.h"
@@ -14,7 +15,8 @@
 #include "librats/node/node.h"
 #include "librats/subsystems/dht_discovery.h"
 #include "librats/subsystems/mdns_discovery.h"
-#include "librats/util/logger.h"
+
+#include <degitx/log/log.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -68,6 +70,39 @@ bool parse_hostport(const std::string& s, std::string& host, uint16_t& port) {
 }
 
 std::string short_id(const librats::PeerId& id) { return id.short_hex(); }
+
+/// A discovery subsystem the node can do without. librats fails Node::start() when
+/// any subsystem cannot start, but somebody else holding the mDNS port is no reason
+/// to refuse to sync: --peer, inbound connections and the other discovery still
+/// work. So the failure is said once and the node comes up without this one.
+template <class T>
+class Optional final : public librats::Subsystem {
+public:
+    Optional(std::string name, std::unique_ptr<T> inner)
+        : name_(std::move(name)), inner_(std::move(inner)) {}
+
+    void attach(librats::NodeContext& ctx) override { inner_->attach(ctx); }
+    librats::Status start() override {
+        const librats::Status started = inner_->start();
+        running_ = started.has_value();
+        if (!running_)
+            line(term::yellow("! ") + name_ + " discovery is unavailable: " +
+                 started.error().message());
+        return {};
+    }
+    void stop() override {
+        if (running_) inner_->stop();
+        running_ = false;
+    }
+
+    /// The subsystem itself, or nullptr when it did not start.
+    const T* running() const { return running_ ? inner_.get() : nullptr; }
+
+private:
+    std::string        name_;
+    std::unique_ptr<T> inner_;
+    bool               running_ = false;
+};
 
 /// One absolute path in the single spelling two paths must share to be compared.
 /// Case is folded on Windows, where two spellings name one directory — the same
@@ -147,11 +182,15 @@ void request_stop() { g_stop.store(true); }
 int run_daemon(const Options& opt) {
     term::init(opt.no_color);
 
-    // Keep librats' internal logging out of the way: silent unless the user asked
-    // for -v, where we surface the full DEBUG stream for troubleshooting.
-    auto& logger = librats::Logger::getInstance();
-    if (opt.verbosity >= 2) logger.set_log_level(librats::LogLevel::DEBUG);
-    else                    logger.set_console_logging_enabled(false);
+    // librats' internal logging goes nowhere until someone adds a sink, so it stays
+    // out of the way by itself; for troubleshooting, surface the full DEBUG stream.
+    if (opt.verbosity >= 2) {
+        namespace log = degitx::log;
+        (void)log::set_levels("debug");
+        log::add_sink(log::console_sink(
+            {.stream = log::ConsoleStream::standard_output,
+             .color  = opt.no_color ? log::ColorMode::never : log::ColorMode::automatic}));
+    }
 
     const int  verbosity = opt.verbosity;
     const bool multi     = opt.folders.size() > 1;
@@ -241,7 +280,7 @@ int run_daemon(const Options& opt) {
     // cannot finish the handshake however it found us. It is node-wide: one
     // process is one trust domain, however many folders it carries.
     ncfg.protocol = protocol_id(opt.key);
-    ncfg.data_dir = state.node;
+    ncfg.data_dir = to_utf8_path(state.node);
 
     librats::Node node(ncfg);
 
@@ -361,15 +400,17 @@ int run_daemon(const Options& opt) {
     router.attach();         // before node.start(): the channel must be registered first
     router.start_folders();  // baselines + stale temp files, while nothing can be live
 
-    librats::DhtDiscovery* dht = nullptr;
+    const Optional<librats::DhtDiscovery>* dht = nullptr;
     if (opt.discover && !opt.lan_only) {
         librats::DhtDiscovery::Config dcfg;
-        dcfg.data_dir = state.node;
+        dcfg.data_dir = to_utf8_path(state.node);
         dcfg.discovery_key = discovery_id(opt.key);
-        dht = node.add_subsystem(std::make_unique<librats::DhtDiscovery>(dcfg));
+        dht = node.add_subsystem(std::make_unique<Optional<librats::DhtDiscovery>>(
+            "DHT", std::make_unique<librats::DhtDiscovery>(dcfg)));
     }
     if (opt.discover) {
-        node.add_subsystem(std::make_unique<librats::MdnsDiscovery>());
+        node.add_subsystem(std::make_unique<Optional<librats::MdnsDiscovery>>(
+            "mDNS", std::make_unique<librats::MdnsDiscovery>()));
     }
 
     // ── initial scan (before start, so the first exchange is meaningful) ──────
@@ -396,7 +437,8 @@ int run_daemon(const Options& opt) {
              term::gray(links) + (multi ? term::gray("  " + f->name) : std::string()));
     }
 
-    if (!node.start()) return fail("failed to start network (port in use?)");
+    if (const librats::Status started = node.start(); !started)
+        return fail("failed to start network: " + started.error().message());
 
     // ── banner ────────────────────────────────────────────────────────────────
     {
@@ -452,8 +494,8 @@ int run_daemon(const Options& opt) {
         if (opt.discover)
             std::cout << term::gray("  discover ")
                       << (opt.lan_only ? "mDNS (LAN)" : "DHT + mDNS") << "\n";
-        if (dht)
-            std::cout << term::gray("  dht      ") << "port " << dht->dht_port() << "\n";
+        if (const auto* d = dht ? dht->running() : nullptr)
+            std::cout << term::gray("  dht      ") << "port " << d->dht_port() << "\n";
         std::cout << "\n";
         std::cout.flush();
     }

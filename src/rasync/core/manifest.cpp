@@ -1,10 +1,10 @@
 #include "core/manifest.h"
 
-#include "librats/util/fs.h"
+#include "core/path_encoding.h"
 
-extern "C" {
-#include "librats/crypto/sha256.h"
-}
+#include <degitx/sys/file.hpp>
+
+#include <string_view>
 
 namespace rasync {
 namespace {
@@ -135,33 +135,29 @@ std::optional<ManifestPatch> ManifestPatch::decode(const Bytes& data) {
 }
 
 Hash Manifest::fingerprint() const {
-    rats_sha256_context_t ctx;
-    rats_sha256_reset(&ctx);
+    Hasher h;
     for (const auto& [path, m] : entries_) {
-        rats_sha256_update(&ctx, path.data(), path.size());
+        h.update(path.data(), path.size());
         uint8_t meta[8 + 4 + 32];
         for (int i = 0; i < 8; ++i) meta[i]     = static_cast<uint8_t>(m.size >> (56 - 8 * i));
         for (int i = 0; i < 4; ++i) meta[8 + i] = static_cast<uint8_t>(m.mode >> (24 - 8 * i));
         std::memcpy(meta + 12, m.hash.data(), 32);
-        rats_sha256_update(&ctx, meta, sizeof(meta));
+        h.update(meta, sizeof(meta));
     }
-    Hash h{};
-    rats_sha256_finish(&ctx, h.data());
-    return h;
+    return h.finish();
 }
 
 bool Manifest::save(const std::string& path) const {
     Bytes data = encode();
-    return librats::create_file_binary(path.c_str(), data.data(), data.size());
+    const std::string_view bytes(reinterpret_cast<const char*>(data.data()), data.size());
+    return degitx::sys::write_file(to_utf8_path(path), bytes).has_value();
 }
 
 std::optional<Manifest> Manifest::load(const std::string& path) {
-    size_t size = 0;
-    void* raw = librats::read_file_binary(path.c_str(), &size);
-    if (!raw) return std::nullopt;
-    Bytes data(static_cast<uint8_t*>(raw), static_cast<uint8_t*>(raw) + size);
-    librats::free_file_buffer(raw);
-    return decode(data);
+    const auto data = degitx::sys::read_file(to_utf8_path(path));
+    if (!data) return std::nullopt;
+    BinaryReader r(reinterpret_cast<const uint8_t*>(data->data()), data->size());
+    return decode(r);
 }
 
 } // namespace rasync

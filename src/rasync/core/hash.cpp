@@ -1,11 +1,11 @@
 #include "core/hash.h"
 
-#include "librats/util/fs.h"
+#include "core/path_encoding.h"
 
-extern "C" {
-#include "librats/crypto/sha256.h"
-}
+#include <degitx/sys/file.hpp>
 
+#include <bit>
+#include <span>
 #include <vector>
 
 namespace rasync {
@@ -20,33 +20,35 @@ std::string to_hex(const Hash& h) {
     return out;
 }
 
+void Hasher::update(const void* data, size_t size) noexcept {
+    ctx_.update(std::span(static_cast<const std::byte*>(data), size));
+}
+
+Hash Hasher::finish() noexcept { return std::bit_cast<Hash>(ctx_.finish()); }
+
 Hash sha256(const void* data, size_t size) {
-    Hash h{};
-    rats_sha256_hash(h.data(), data, size);
-    return h;
+    Hasher h;
+    h.update(data, size);
+    return h.finish();
 }
 
 std::optional<Hash> sha256_file(const std::string& path) {
-    librats::FileStream in;
-    if (!in.open_read(path.c_str())) return std::nullopt;
-
-    rats_sha256_context_t ctx;
-    rats_sha256_reset(&ctx);
+    auto in = degitx::sys::File::open(to_utf8_path(path), degitx::sys::OpenMode::read);
+    if (!in) return std::nullopt;
 
     // 256 KiB streaming window: large enough to amortise syscalls, small enough
     // to keep memory flat regardless of file size.
-    constexpr size_t kBuf = 256 * 1024;
-    std::vector<uint8_t> buf(kBuf);
+    std::vector<std::byte> buf(256 * 1024);
+    Hasher h;
     for (;;) {
-        size_t n = in.read(buf.data(), kBuf);
-        if (n == 0) break;
-        rats_sha256_update(&ctx, buf.data(), n);
-        if (n < kBuf) break;
+        // A read may come back short before the end; only 0 means the end. An
+        // error is not the end: the digest of half a file names nothing.
+        const auto n = in->read(buf);
+        if (!n) return std::nullopt;
+        if (*n == 0) break;
+        h.update(buf.data(), *n);
     }
-
-    Hash h{};
-    rats_sha256_finish(&ctx, h.data());
-    return h;
+    return h.finish();
 }
 
 } // namespace rasync

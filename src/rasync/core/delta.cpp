@@ -1,9 +1,12 @@
 #include "core/delta.h"
 
 #include "core/hash.h"
-#include "librats/util/fs.h"
+#include "core/path_encoding.h"
+
+#include <degitx/sys/file.hpp>
 
 #include <cstring>
+#include <span>
 #include <unordered_map>
 
 namespace rasync {
@@ -44,14 +47,18 @@ Signature signature_of(const uint8_t* data, size_t size, uint32_t block_size) {
 }
 
 std::optional<Signature> signature_of_file(const std::string& path, uint32_t block_size) {
-    librats::FileStream in;
-    if (!in.open_read(path.c_str())) return std::nullopt;
+    const auto in = degitx::sys::File::open(to_utf8_path(path), degitx::sys::OpenMode::read);
+    if (!in) return std::nullopt;
     Signature sig;
     sig.block_size = block_size ? block_size : kDefaultBlockSize;
     sig.file_size  = 0;
     std::vector<uint8_t> buf(sig.block_size);
     for (;;) {
-        size_t n = in.read(buf.data(), sig.block_size);
+        // read_at, not read: it fills the buffer up to the end of the file, and a
+        // block cut short anywhere else would shift every block after it.
+        const auto got = in->read_at(sig.file_size, std::as_writable_bytes(std::span(buf)));
+        if (!got) return std::nullopt;
+        const size_t n = *got;
         if (n == 0) break;
         BlockSig bs;
         bs.weak   = weak_checksum(buf.data(), n);

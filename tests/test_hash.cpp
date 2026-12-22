@@ -41,3 +41,20 @@ TEST(Hash, LargeFileStreams) {
     ASSERT_TRUE(fh.has_value());
     EXPECT_EQ(*fh, sha256(data.data(), data.size()));
 }
+
+TEST(Hash, PiecesGiveTheSameDigestAsTheWhole) {
+    const auto data = test::random_bytes(1000, 3);
+    Hasher h;
+    h.update(data.data(), 1);
+    h.update(data.data() + 1, 0);
+    h.update(data.data() + 1, 200);
+    h.update(data.data() + 201, 799);
+    EXPECT_EQ(h.finish(), sha256(data.data(), data.size()));
+    EXPECT_EQ(h.finish(), sha256("", 0));  // finish() starts over
+}
+
+// A directory opens but does not read: that is a failure, not an empty file.
+TEST(Hash, UnreadableIsNotEmpty) {
+    test::TempDir dir;
+    EXPECT_FALSE(sha256_file(dir.str()).has_value());
+}

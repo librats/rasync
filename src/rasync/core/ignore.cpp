@@ -1,6 +1,8 @@
 #include "core/ignore.h"
 
-#include "librats/util/fs.h"
+#include "core/path_encoding.h"
+
+#include <degitx/sys/file.hpp>
 
 #include <sstream>
 
@@ -91,8 +93,9 @@ void IgnoreList::add_lines(const std::string& text) {
 }
 
 bool IgnoreList::add_file(const std::string& path) {
-    if (!librats::file_exists(path)) return false;
-    add_lines(librats::read_file_text_cpp(path));
+    const auto text = degitx::sys::read_file(to_utf8_path(path));
+    if (!text) return false;
+    add_lines(*text);
     return true;
 }
 

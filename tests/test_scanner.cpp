@@ -1,9 +1,15 @@
 #include <gtest/gtest.h>
 
+#include "core/file_stat.h"
+#include "core/path_encoding.h"
 #include "core/scanner.h"
 #include "test_util.h"
 
 #include <filesystem>
+
+#ifndef _WIN32
+#include <sys/stat.h>   // ::mkfifo
+#endif
 
 using namespace rasync;
 
@@ -28,6 +34,58 @@ TEST(Scanner, WalksTreeAndHashes) {
     EXPECT_EQ(m.find("a.txt")->hash, sha256("aaa"));
     EXPECT_EQ(stats.files_seen, 3u);
     EXPECT_EQ(stats.files_hashed, 3u);
+}
+
+TEST(Scanner, RecordsSizeAndMtimeOfAFile) {
+    test::TempDir dir;
+    test::write_file(dir.sub("a.txt"), "12345");
+
+    const Manifest m = Scanner().scan(dir.str());
+    const FileMeta* a = m.find("a.txt");
+    ASSERT_NE(a, nullptr);
+    EXPECT_EQ(a->size, 5u);
+    EXPECT_EQ(a->mtime, stat_follow(dir.sub("a.txt")).mtime);
+    EXPECT_GT(a->mtime, 0);
+}
+
+TEST(Scanner, NonAsciiNamesSurviveTheListing) {
+    test::TempDir dir;
+    const std::string name = from_utf8_path("\xd1\x84\xd0\xb0\xd0\xb9\xd0\xbb.txt");  // "файл.txt"
+    if (to_utf8_path(name) != "\xd1\x84\xd0\xb0\xd0\xb9\xd0\xbb.txt")
+        GTEST_SKIP() << "this code page cannot express the name";
+    test::write_file(dir.sub("sub/" + name), "x");
+
+    const Manifest m = Scanner().scan(dir.str());
+    EXPECT_EQ(m.size(), 1u);
+    EXPECT_TRUE(m.contains("sub/" + name));
+}
+
+#ifndef _WIN32
+// Opening a pipe nobody writes to blocks, so hashing one would hang the scan.
+TEST(Scanner, PipesAreNotFiles) {
+    test::TempDir dir;
+    test::write_file(dir.sub("a.txt"), "a");
+    ASSERT_EQ(::mkfifo(dir.sub("pipe").c_str(), 0600), 0);
+
+    const Manifest m = Scanner().scan(dir.str());
+    EXPECT_EQ(m.size(), 1u);
+    EXPECT_TRUE(m.contains("a.txt"));
+}
+#endif
+
+// "dir/" rules match directories only, and a link to one counts as one.
+TEST(Scanner, DirectoryRuleCoversALinkToADirectory) {
+    test::TempDir dir, outside;
+    test::write_file(outside.sub("f.txt"), "f");
+    if (!make_symlink(outside.str(), dir.sub("vendor"), /*dir=*/true))
+        GTEST_SKIP() << "cannot create symlinks here";
+
+    IgnoreList ig;
+    ig.add("vendor/");
+    ScanStats stats;
+    const Manifest m = Scanner(ig, /*follow_symlinks=*/true).scan(dir.str(), nullptr, &stats);
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(stats.symlinks_followed, 0u);
 }
 
 TEST(Scanner, HonoursIgnore) {

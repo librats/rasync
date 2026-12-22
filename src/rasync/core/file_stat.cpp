@@ -18,10 +18,8 @@ namespace {
 /// other process is busy writing.
 constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
-/// FILETIME (100 ns ticks since 1601) → Unix seconds. Deliberately the same
-/// arithmetic librats' `list_directory` applies to its `FindFirstFile` data: a
-/// followed link's mtime is stored alongside — and compared against — mtimes
-/// that came from there, so the two conversions must not disagree by a second.
+/// FILETIME (100 ns ticks since 1601) → Unix seconds. Changing the rounding would
+/// make every mtime in a stored baseline look different by a second.
 int64_t unix_seconds(const FILETIME& ft) {
     LARGE_INTEGER li;
     li.LowPart  = ft.dwLowDateTime;
@@ -36,10 +34,9 @@ int64_t unix_seconds(const FILETIME& ft) {
 /// the subject, and 0 to resolve it — that flag's *absence* is what makes an
 /// open follow a link, and is the whole reason this file exists.
 ///
-/// Narrow-char on purpose: every path in rasync reaches the OS through librats'
-/// `FindFirstFileA` and `fopen`, so these bytes are already in the process code
-/// page. Widening them here as UTF-8 would mis-resolve exactly the non-ASCII
-/// names the rest of the walk handles.
+/// Narrow-char on purpose: a path in rasync is in the process code page (see
+/// path_encoding.h). Widening it here as UTF-8 would mis-resolve exactly the
+/// non-ASCII names the rest of the walk handles.
 HANDLE open_meta(const std::string& path, DWORD extra) {
     return ::CreateFileA(path.c_str(), FILE_READ_ATTRIBUTES, kShareAll, nullptr,
                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | extra, nullptr);

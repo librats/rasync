@@ -13,9 +13,9 @@
  * opens the file and so reports the link — size 0 and the link's own mtime) or
  * opens a handle and reports the target. Which one a build gets is a property of
  * the ucrtbase it runs against, not of the code, so one binary read a followed
- * link correctly on one Windows host and as an empty file on the next. librats'
- * `get_file_size` inherits that split, and goes through a 32-bit `_off_t`
- * besides, which makes `stat` fail outright on a file past 2 GiB.
+ * link correctly on one Windows host and as an empty file on the next. It goes
+ * through a 32-bit `_off_t` besides, which makes it fail outright on a file past
+ * 2 GiB.
  *
  * Classification has the same problem one layer up. `std::filesystem` disagrees
  * with itself about what a link even is: MSVC gives a junction its own

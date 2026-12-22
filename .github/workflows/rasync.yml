@@ -45,6 +45,15 @@ jobs:
       - name: Set architecture
         run: echo "ARCH_LOWER=$(echo '${{ runner.arch }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
 
+      - name: Select GCC 14
+        # librats needs GCC 14; Ubuntu 24.04's default is 13.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
+
       # tests/CMakeLists.txt prefers this zip over a network fetch, so a warm
       # cache keeps configure working even when GitHub releases are unreachable.
       - name: Cache GoogleTest archive
@@ -68,7 +77,9 @@ jobs:
             -DRASYNC_BUILD_TESTS=ON
 
       - name: Build
-        run: cmake --build build --config ${{ matrix.build-type }} --parallel
+        # Bounded: a bare --parallel is make's unlimited -j, and librats' C++20
+        # sources in Debug outgrow the runner's memory all at once.
+        run: cmake --build build --config ${{ matrix.build-type }} --parallel 4
 
       - name: Locate the binary
         # Single-config generators emit build/bin/rasync; MSVC adds a per-config

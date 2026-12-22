@@ -52,11 +52,8 @@
 #include "net/protocol.h"
 
 #include "librats/peer/peer_id.h"
-#include "librats/util/fs.h"
 
-extern "C" {
-#include "librats/crypto/sha256.h"
-}
+#include <degitx/sys/file.hpp>
 
 namespace rasync {
 
@@ -87,13 +84,12 @@ private:
         int64_t           mtime = 0;
         uint32_t          mode = 0;
         bool              is_delta = false;
-        librats::FileStream out;      ///< temp file being written
-        librats::FileStream base;     ///< base file for delta COPY reads
-        bool              base_open = false;
+        degitx::sys::File out;           ///< temp file being written
+        degitx::sys::File base;          ///< base file for delta COPY reads (open only for one)
         uint64_t          written = 0;
         uint64_t          on_wire = 0;   ///< literal bytes actually received
         uint64_t          last_ack = 0;  ///< `on_wire` at the last FileAck we sent
-        rats_sha256_context_t  hash{};
+        Hasher            hash;
         Hash              result_hash{};  ///< whole-file digest, filled at verify time
         bool              failed = false;
         ~Incoming();

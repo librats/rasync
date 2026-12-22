@@ -6,10 +6,14 @@
 #include "core/file_stat.h"
 #include "core/hash.h"
 #include "core/path.h"
+#include "core/path_encoding.h"
+
+#include <degitx/sys/paths.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -173,8 +177,8 @@ bool move_replace(const std::string& from, const std::string& to) {
 // ── Incoming ─────────────────────────────────────────────────────────────────
 
 SyncSession::Incoming::~Incoming() {
-    out.close();
-    base.close();
+    out  = {};  // before the remove: Windows keeps an open file's name around
+    base = {};
     if (!temp_path.empty()) {
         std::error_code ec;
         fs::remove(temp_path, ec);
@@ -698,8 +702,8 @@ void SyncSession::serve_one(const Serve& job) {
 
 void SyncSession::serve_whole(const Serve& job, const std::string& abs,
                               uint64_t size, int64_t mtime, uint32_t mode) {
-    librats::FileStream in;
-    if (!in.open_read(abs.c_str())) {
+    auto in = degitx::sys::File::open(to_utf8_path(abs), degitx::sys::OpenMode::read);
+    if (!in) {
         auto w = msg(proto::Op::NotFound);
         w.str16(job.rel_path);
         send_msg(w);
@@ -710,14 +714,25 @@ void SyncSession::serve_whole(const Serve& job, const std::string& abs,
     start.u64(size); start.i64(mtime); start.u32(mode); start.u8(0);
     send_msg(start);
 
-    rats_sha256_context_t hash; rats_sha256_reset(&hash);
+    Hasher hash;
     const uint32_t chunk = service_.config().chunk_size;
     std::vector<uint8_t> buf(chunk);
     uint64_t sent = 0;
     for (;;) {
-        size_t n = in.read(buf.data(), chunk);
+        const auto got = in->read(std::as_writable_bytes(std::span(buf)));
+        if (!got) {
+            // What went out so far is not the file. There is no message to abort a
+            // transfer with, but a digest that cannot match does it: the peer drops
+            // what it has instead of installing half a file under our name.
+            service_.log(2, "cannot read " + job.rel_path + ": " + got.error().message());
+            auto end = msg(proto::Op::FileEnd);
+            end.u64(job.xid); end.bytes(Hash{});
+            send_msg(end);
+            return;
+        }
+        const size_t n = *got;
         if (n == 0) break;
-        rats_sha256_update(&hash, buf.data(), n);
+        hash.update(buf.data(), n);
         auto w = msg(proto::Op::FileLiteral);
         w.u64(job.xid); w.blob32(buf.data(), n);
         send_paced(w);
@@ -725,9 +740,8 @@ void SyncSession::serve_whole(const Serve& job, const std::string& abs,
         window_wait(job.xid);
         sent += n;
         if (!running_.load()) return;
-        if (n < chunk) break;
     }
-    Hash digest{}; rats_sha256_finish(&hash, digest.data());
+    const Hash digest = hash.finish();
     auto end = msg(proto::Op::FileEnd);
     end.u64(job.xid); end.bytes(digest);
     send_msg(end);
@@ -741,14 +755,10 @@ void SyncSession::serve_delta(const Serve& job, const std::string& abs,
     // Read the source into memory (bounded by delta_max_bytes) to run the scan.
     // Scan it in place: copying it into a vector first would double the peak —
     // 512 MiB for a file at the delta ceiling, for no gain.
-    size_t sz = 0;
-    void* raw = librats::read_file_binary(abs.c_str(), &sz);
-    if (!raw) { serve_whole(job, abs, size, mtime, mode); return; }
-    struct BufferGuard {
-        void* p;
-        ~BufferGuard() { if (p) librats::free_file_buffer(p); }
-    } guard{raw};
-    const auto* data = static_cast<const uint8_t*>(raw);
+    const auto content = degitx::sys::read_file(to_utf8_path(abs));
+    if (!content) { serve_whole(job, abs, size, mtime, mode); return; }
+    const auto*  data = reinterpret_cast<const uint8_t*>(content->data());
+    const size_t sz   = content->size();
 
     Delta delta = compute_delta(job.sig, data, sz);
     Hash digest = sha256(data, sz);
@@ -843,12 +853,12 @@ void SyncSession::handle_file_start(BinaryReader& r) {
 
     in->final_path = service_.abs_path(in->rel_path);
     std::string tmpdir = service_.ensure_temp_dir();
-    in->temp_path = librats::combine_paths(tmpdir, temp_tag_ + "-" + std::to_string(in->xid) + ".part");
+    in->temp_path = degitx::sys::join_path(tmpdir, temp_tag_ + "-" + std::to_string(in->xid) + ".part");
 
-    // The temp file must start empty. FileStream::open_write keeps existing
-    // content (it writes positioned, never truncates), and our SHA-256 covers the
-    // bytes we write — not the file — so a leftover tail from an earlier, larger
-    // transfer would survive verification and be renamed into place as corruption.
+    // The temp file must start empty, hence the remove and `create_new` below: our
+    // SHA-256 covers the bytes we write — not the file — so a leftover tail from an
+    // earlier, larger transfer would survive verification and be renamed into place
+    // as corruption.
     std::error_code ec;
     fs::remove(in->temp_path, ec);
     if (ec) {
@@ -856,16 +866,29 @@ void SyncSession::handle_file_start(BinaryReader& r) {
         abandon_pull(in->rel_path);
         return;
     }
-    if (!in->out.open_write(in->temp_path.c_str())) {
-        service_.log(2, "cannot open temp file for " + in->rel_path);
+    const auto open_temp = [&] {
+        return degitx::sys::File::open(to_utf8_path(in->temp_path),
+                                       degitx::sys::OpenMode::create_new);
+    };
+    auto out = open_temp();
+    if (!out && out.error().code() == degitx::Errc::not_found) {
+        // Another session went idle in between and pruned the directory it saw
+        // empty (SyncService::prune_temp_dir). Put it back and go on.
+        service_.ensure_temp_dir();
+        out = open_temp();
+    }
+    if (!out) {
+        service_.log(2, "cannot open temp file for " + in->rel_path + ": " + out.error().message());
         abandon_pull(in->rel_path);
         return;
     }
+    in->out = std::move(*out);
     if (in->is_delta) {
-        in->base_open = in->base.open_read(in->final_path.c_str());
-        if (!in->base_open) { fail_incoming(in, "delta base missing"); return; }
+        auto base = degitx::sys::File::open(to_utf8_path(in->final_path),
+                                            degitx::sys::OpenMode::read);
+        if (!base) { fail_incoming(in, "delta base missing"); return; }
+        in->base = std::move(*base);
     }
-    rats_sha256_reset(&in->hash);
     std::lock_guard<std::mutex> lk(mtx_);
     incoming_[in->xid] = in;
 }
@@ -882,8 +905,8 @@ void SyncSession::handle_file_literal(BinaryReader& r) {
         in = it->second;
     }
     if (in->failed) return;
-    if (!in->out.write_at(in->written, data.data(), data.size())) { fail_incoming(in, "write error"); return; }
-    rats_sha256_update(&in->hash, data.data(), data.size());
+    if (!in->out.write_at(in->written, std::as_bytes(std::span(data)))) { fail_incoming(in, "write error"); return; }
+    in->hash.update(data.data(), data.size());
     in->written += data.size();
     in->on_wire += data.size();
 
@@ -910,18 +933,18 @@ void SyncSession::handle_file_copy(BinaryReader& r) {
         if (it == incoming_.end()) return;
         in = it->second;
     }
-    if (in->failed || !in->base_open) return;
+    if (in->failed || !in->base.is_open()) return;
 
     std::vector<uint8_t> buf(std::min<uint32_t>(len, 64 * 1024));
     uint32_t left = len;
     uint64_t src = off;
     while (left > 0) {
-        size_t want = std::min<size_t>(buf.size(), left);
-        if (!in->base.seek(src)) { fail_incoming(in, "base seek"); return; }
-        size_t got = in->base.read(buf.data(), want);
-        if (got == 0) { fail_incoming(in, "base read"); return; }
-        if (!in->out.write_at(in->written, buf.data(), got)) { fail_incoming(in, "write error"); return; }
-        rats_sha256_update(&in->hash, buf.data(), got);
+        const auto want = std::span(buf).first(std::min<size_t>(buf.size(), left));
+        const auto read = in->base.read_at(src, std::as_writable_bytes(want));
+        if (!read || *read == 0) { fail_incoming(in, "base read"); return; }
+        const size_t got = *read;
+        if (!in->out.write_at(in->written, std::as_bytes(want.first(got)))) { fail_incoming(in, "write error"); return; }
+        in->hash.update(buf.data(), got);
         in->written += got; src += got; left -= static_cast<uint32_t>(got);
     }
 }
@@ -939,7 +962,7 @@ void SyncSession::handle_file_end(BinaryReader& r) {
     }
     if (in->failed) return;
 
-    Hash got{}; rats_sha256_finish(&in->hash, got.data());
+    const Hash got = in->hash.finish();
     in->result_hash = got;
     if (got != expected) {
         // Integrity failure. If this was a delta, the base may have drifted — fall
@@ -968,9 +991,10 @@ void SyncSession::finalize_incoming(const std::shared_ptr<Incoming>& in) {
         w.u64(in->xid); w.u64(in->on_wire);
         send_msg(w);
     }
-    in->out.close();
-    in->base.close();
-    in->base_open = false;
+    in->base = {};
+    // Some file systems report a failed write only here, and a file that did not
+    // reach the disk whole must not be moved into place.
+    if (!in->out.close()) { fail_incoming(in, "write error"); return; }
 
     // A path that is a link locally is the file it points at, not the link — so
     // the bytes land there, and the link stays a link (see resolve_link).
@@ -1025,8 +1049,8 @@ void SyncSession::finalize_incoming(const std::shared_ptr<Incoming>& in) {
 void SyncSession::fail_incoming(const std::shared_ptr<Incoming>& in, const std::string& why,
                                 bool keep_reservation) {
     in->failed = true;
-    in->out.close();
-    in->base.close();
+    in->out  = {};
+    in->base = {};
     service_.log(2, "transfer of " + in->rel_path + " failed: " + why);
     {
         std::lock_guard<std::mutex> lk(mtx_);
